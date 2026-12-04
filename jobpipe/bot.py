@@ -303,6 +303,8 @@ def handle_message(tg: Telegram, msg: dict) -> None:
     elif cmd == "/stats" and config.ADMIN_CHAT_ID and chat_id == str(config.ADMIN_CHAT_ID):
         from .admin import stats_text
         tg.send(chat_id, stats_text())
+    elif cmd == "/broadcast" and config.ADMIN_CHAT_ID and chat_id == str(config.ADMIN_CHAT_ID):
+        start_broadcast(tg, chat_id, arg)
     elif user.state == "awaiting_custom_role" and text and not cmd:
         label = text[:60]
         keywords = [p.strip() for p in label.split(",") if p.strip()][:3]
@@ -312,6 +314,47 @@ def handle_message(tg: Telegram, msg: dict) -> None:
         ask_role(tg, user, first_time=True)
     else:
         tg.send(chat_id, "I didn't catch that. Tap a button above, or send /help.")
+
+
+def start_broadcast(tg: Telegram, chat_id: str, body: str) -> None:
+    """Owner only. Shows exactly what users will get, and sends nothing until confirmed."""
+    from .admin import MAX_BROADCAST, save_draft
+    if not body:
+        tg.send(chat_id, "Usage: /broadcast followed by the message, on the same or next lines.\n\n"
+                         "I'll show a preview and ask before sending it to anyone.")
+        return
+    if len(body) > MAX_BROADCAST:
+        tg.send(chat_id, f"Too long: {len(body)} characters. Keep it under {MAX_BROADCAST}.")
+        return
+    draft_id = save_draft(body)
+    _, active = db.count_users()
+    tg.send(chat_id, html.escape(body, quote=False))  # the preview, exactly as users will see it
+    tg.send(chat_id, f"☝️ That's the preview. Send it to <b>{active} active users</b>? Paused users won't get it.",
+            [[{"text": f"✅ Send to {active} users", "callback_data": f"bc:send:{draft_id}"},
+              {"text": "Cancel", "callback_data": f"bc:cancel:{draft_id}"}]])
+
+
+def handle_broadcast_button(tg: Telegram, chat_id: str, message_id, value: str) -> str:
+    from .admin import BROADCAST_DRAFT, get_draft, is_admin, send_broadcast
+    if not is_admin(chat_id):
+        return ""
+    action, _, draft_id = value.partition(":")
+    if message_id:
+        tg.edit_keyboard(chat_id, message_id, None)  # one tap only
+    if action == "cancel":
+        draft = get_draft()
+        if draft and draft["id"] == draft_id:
+            db.kv_delete(BROADCAST_DRAFT)
+        return "Cancelled. Nothing was sent."
+    if action == "send":
+        report = send_broadcast(tg, draft_id)
+        if report is None:
+            return "Already sent or replaced by a newer draft. Nothing sent again."
+        tg.send(chat_id, f"📣 Broadcast done: sent to {report['sent']} of {report['users']} active users" +
+                (f" · {report['blocked']} had blocked the bot" if report["blocked"] else "") +
+                (f" · ⚠️ {report['errors']} failed, check the logs" if report["errors"] else ""))
+        return "Sent 📣"
+    return ""
 
 
 def handle_callback(tg: Telegram, cb: dict) -> None:
@@ -387,6 +430,8 @@ def handle_callback(tg: Telegram, cb: dict) -> None:
         if cb.get("id"):
             tg.answer_callback(cb["id"], toast, alert)
         return
+    elif kind == "bc":
+        toast = handle_broadcast_button(tg, chat_id, message_id, value)
     elif kind == "fb":  # buttons on digests sent before the redesign
         uid, _, val = value.partition(":")
         db.set_feedback(chat_id, uid, -1 if val == "-1" else 1)
