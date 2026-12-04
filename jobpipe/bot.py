@@ -13,6 +13,7 @@ import re
 import time
 
 from . import config, db
+from .eligibility import BATCH_CHOICES, CGPA_CHOICES, DEGREES, cgpa_label, degree_label
 from .models import User
 from .normalize import CITIES
 from .roles import EXPERIENCE_BUCKETS, ROLES
@@ -29,6 +30,7 @@ HELP = (
     "/jobs  get your best new matches right now\n"
     "/me  see your current alert settings\n"
     "/settings  change role, experience or cities\n"
+    "/eligibility  set batch, degree, CGPA to hide jobs you can't apply for\n"
     "/exclude intern, sales  hide titles with these words\n"
     "/unhide  show companies you hid again\n"
     "/pause  stop alerts for a while\n"
@@ -38,7 +40,7 @@ HELP = (
     "Alerts land twice a day, around 8 AM and 6 PM.\n\n"
     "<b>Buttons under each alert</b>\n"
     "👍 Good matches: tells me matching is on track\n"
-    "👎 A job doesn't fit: pick the job, then why (wrong role, wrong level, wrong city), "
+    "👎 A job doesn't fit: pick the job, then why (wrong role, wrong level, wrong city, can't apply), "
     "or hide that company for good"
 )
 
@@ -46,6 +48,7 @@ PRIVACY = (
     "<b>What JobPipe stores</b>\n\n"
     "• Your Telegram chat id and first name, so I can message you\n"
     "• The role, experience and cities you picked\n"
+    "• Your graduation year, degree and CGPA range, only if you chose to share them\n"
     "• Which jobs I sent you, your 👍/👎 feedback and companies you hid\n\n"
     "<b>What it never sees</b>\n"
     "Your phone number, username, contacts or other chats. Telegram doesn't share those with bots.\n\n"
@@ -75,7 +78,38 @@ def loc_keyboard(selected: list[str]) -> list:
     return rows
 
 
+def batch_keyboard(flow: str) -> list:
+    """flow "s" = signup (goes on to cities), "e" = /eligibility (goes on to degree)."""
+    years = [{"text": str(y), "callback_data": f"bat:{flow}:{y}"} for y in BATCH_CHOICES]
+    rows = [years[i:i + 4] for i in range(0, len(years), 4)]
+    rows.append([{"text": "Skip", "callback_data": f"bat:{flow}:skip"}])
+    return rows
+
+
+def degree_keyboard() -> list:
+    buttons = [{"text": label, "callback_data": f"deg:{key}"} for key, (label, _) in DEGREES.items()]
+    rows = [buttons[i:i + 2] for i in range(0, len(buttons), 2)]
+    rows.append([{"text": "Skip", "callback_data": "deg:skip"}])
+    return rows
+
+
+def cgpa_keyboard() -> list:
+    buttons = [{"text": label, "callback_data": f"cg:{key}"} for key, (label, _) in CGPA_CHOICES.items()]
+    return [buttons[:3], buttons[3:], [{"text": "Skip", "callback_data": "cg:skip"}]]
+
+
 # ---------------------------------------------------------------- text helpers
+
+def describe_eligibility(user: User) -> str | None:
+    bits = []
+    if user.batch:
+        bits.append(f"{user.batch} batch")
+    if degree_label(user.degree) and user.degree != "other":
+        bits.append(degree_label(user.degree))
+    if user.cgpa is not None:
+        bits.append(f"CGPA {cgpa_label(user.cgpa)}")
+    return ", ".join(bits) or None
+
 
 def describe(user: User) -> str:
     exp = "any"
@@ -88,6 +122,9 @@ def describe(user: User) -> str:
         f"<b>Experience:</b> {exp}",
         f"<b>Where:</b> {html.escape(locs)}",
     ]
+    elig = describe_eligibility(user)
+    if elig:
+        lines.append(f"<b>Eligibility:</b> {html.escape(elig)} (/eligibility)")
     if user.exclude:
         lines.append(f"<b>Hiding titles with:</b> {html.escape(', '.join(user.exclude))}")
     hidden = db.hidden_companies(user.chat_id)
@@ -121,10 +158,43 @@ def ask_loc(tg: Telegram, chat_id: str) -> None:
     tg.send(chat_id, "Where do you want to work? Pick as many as you like, then hit Done.", loc_keyboard([]))
 
 
+FRESHER_BUCKETS = {"exp_0", "exp_1"}  # who gets asked about batch / degree / CGPA
+
+
+def asks_eligibility(user: User) -> bool:
+    return any((lo, hi) == (user.exp_min, user.exp_max)
+               for key, (_, lo, hi) in EXPERIENCE_BUCKETS.items() if key in FRESHER_BUCKETS)
+
+
+def ask_batch(tg: Telegram, chat_id: str, flow: str) -> None:
+    tg.send(chat_id, "<b>When did you graduate, or when will you?</b>\n\n"
+                     "Many fresher jobs say \"2025 / 2026 batch only\". I'll skip the ones your batch can't apply for.",
+            batch_keyboard(flow))
+
+
+def ask_degree(tg: Telegram, chat_id: str) -> None:
+    tg.send(chat_id, "<b>Which degree?</b> I'll skip jobs that are only for other degrees.", degree_keyboard())
+
+
+def ask_cgpa(tg: Telegram, chat_id: str) -> None:
+    tg.send(chat_id, "<b>Your CGPA?</b> I'll skip jobs that ask for more. Only the range is stored.", cgpa_keyboard())
+
+
+def eligibility_done(tg: Telegram, chat_id: str) -> None:
+    user = db.get_user(chat_id)
+    elig = describe_eligibility(user) if user else None
+    tg.send(chat_id, (f"Saved 🎓 <b>{html.escape(elig)}</b>\n\nI'll skip jobs whose posting clearly rules you out. "
+                      "Anything unclear still reaches you. Change it anytime with /eligibility, "
+                      "or remove it with /eligibility clear.") if elig else
+            "Okay, nothing saved. You'll see every match. Set it later with /eligibility.")
+
+
 def finish(tg: Telegram, user: User) -> None:
     user = db.update_user(user.chat_id, state="ready", active=True)
     tg.send(user.chat_id, "You're all set 🎉\n\n" + describe(user) +
-            "\n\nNew matches come every morning (~8 AM) and evening (~6 PM). Send /jobs anytime for more.\n"
+            "\n\nNew matches come every morning (~8 AM) and evening (~6 PM). Send /jobs anytime for more.\n" +
+            ("Add your degree and CGPA with /eligibility to skip jobs you can't apply for.\n"
+             if asks_eligibility(user) and not (user.degree or user.cgpa is not None) else "") +
             "/help shows everything else.")
     send_jobs_now(tg, user, first_time=True)  # don't make anyone wait till tomorrow
 
@@ -176,6 +246,15 @@ def handle_message(tg: Telegram, msg: dict) -> None:
             ask_role(tg, user, first_time=True)
     elif cmd == "/settings":
         ask_role(tg, user, first_time=False)
+    elif cmd == "/eligibility":
+        if arg.lower() == "clear":
+            db.update_user(chat_id, batch=None, degree=None, cgpa=None)
+            tg.send(chat_id, "Cleared. You'll see every match, whatever batch, degree or CGPA it asks for.")
+        else:
+            current = describe_eligibility(user)
+            if current:
+                tg.send(chat_id, f"Right now: <b>{html.escape(current)}</b>. Let's update it.")
+            ask_batch(tg, chat_id, "e")
     elif cmd == "/me":
         tg.send(chat_id, describe(user) if profile_complete(user) else "No setup yet. Send /start.")
     elif cmd == "/pause":
@@ -260,7 +339,35 @@ def handle_callback(tg: Telegram, cb: dict) -> None:
         db.update_user(chat_id, exp_min=lo, exp_max=hi)
         if message_id:
             tg.edit_keyboard(chat_id, message_id, None)
-        ask_loc(tg, chat_id)
+        if value in FRESHER_BUCKETS:
+            db.update_user(chat_id, state="awaiting_batch")
+            ask_batch(tg, chat_id, "s")
+        else:
+            ask_loc(tg, chat_id)
+    elif kind == "bat":
+        flow, _, year = value.partition(":")
+        if year == "skip" or (year.isdigit() and int(year) in BATCH_CHOICES):
+            if year != "skip":
+                db.update_user(chat_id, batch=int(year))
+                toast = f"{year} batch 👍"
+            if message_id:
+                tg.edit_keyboard(chat_id, message_id, None)
+            if flow == "e":
+                ask_degree(tg, chat_id)
+            else:
+                ask_loc(tg, chat_id)
+    elif kind == "deg" and (value == "skip" or value in DEGREES):
+        if value != "skip":
+            db.update_user(chat_id, degree=value)
+        if message_id:
+            tg.edit_keyboard(chat_id, message_id, None)
+        ask_cgpa(tg, chat_id)
+    elif kind == "cg" and (value == "skip" or value in CGPA_CHOICES):
+        if value != "skip":
+            db.update_user(chat_id, cgpa=CGPA_CHOICES[value][1])
+        if message_id:
+            tg.edit_keyboard(chat_id, message_id, None)
+        eligibility_done(tg, chat_id)
     elif kind == "loc":
         if value == "done":
             if not user.locations:
@@ -293,6 +400,7 @@ REASONS = {
     "role": (db.FB_NOT_ROLE, "🎯 Not my role"),
     "exp": (db.FB_WRONG_EXP, "🧭 Wrong experience level"),
     "city": (db.FB_WRONG_CITY, "📍 Wrong city"),
+    "elig": (db.FB_NOT_ELIGIBLE, "🎓 Can't apply (batch, CGPA, degree)"),
     "co": (db.FB_HIDE_COMPANY, None),  # label names the company
 }
 
@@ -307,7 +415,8 @@ def _reason_keyboard(i: int, company: str) -> list:
         [{"text": REASONS["role"][1], "callback_data": f"dg:why:{i}:role"},
          {"text": REASONS["exp"][1], "callback_data": f"dg:why:{i}:exp"}],
         [{"text": REASONS["city"][1], "callback_data": f"dg:why:{i}:city"},
-         {"text": f"🚫 Hide all {company[:20]} jobs", "callback_data": f"dg:why:{i}:co"}],
+         {"text": REASONS["elig"][1], "callback_data": f"dg:why:{i}:elig"}],
+        [{"text": f"🚫 Hide all {company[:20]} jobs", "callback_data": f"dg:why:{i}:co"}],
         [{"text": "↩ Back", "callback_data": "dg:off"}],
     ]
 
@@ -360,6 +469,11 @@ def handle_digest_button(tg: Telegram, user: User, message_id, value: str) -> tu
             exp = next((lbl for lbl, lo, hi in EXPERIENCE_BUCKETS.values() if (lo, hi) == (user.exp_min, user.exp_max)), "any")
             return (f"Got it, {n} is the wrong level. You're set to {exp}. Saved, it helps me match better.\n\n"
                     "Change your level with /settings"), True
+        if reason == "elig":
+            mine = describe_eligibility(user)
+            return (f"Got it, you can't apply to {n}. Saved, it helps me read postings better.\n\n" +
+                    (f"You're set to {mine}. Change it with /eligibility" if mine else
+                     "Tell me your batch, degree and CGPA with /eligibility and I'll skip jobs like this")), True
         locs = ", ".join(LOCATION_LABELS.get(l, l) for l in user.locations)[:60] or "not set"
         return (f"Got it, {n} is in the wrong place. You're set to {locs}.\n\n"
                 "Change your cities with /settings"), True
@@ -386,6 +500,7 @@ def set_commands(tg: Telegram) -> None:
         {"command": "start", "description": "Set up job alerts"},
         {"command": "me", "description": "See your settings"},
         {"command": "settings", "description": "Change role, experience, cities"},
+        {"command": "eligibility", "description": "Set batch, degree, CGPA"},
         {"command": "exclude", "description": "Hide titles with certain words"},
         {"command": "unhide", "description": "Show hidden companies again"},
         {"command": "pause", "description": "Pause alerts"},
