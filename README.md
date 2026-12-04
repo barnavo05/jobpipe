@@ -38,6 +38,8 @@ Runs 100% free: GitHub Actions + Supabase free tier + Telegram bot.
 
 **Dedupe:** the same job posted on Naukri, LinkedIn and the company site is stored once (company + title + city fingerprint), so nobody gets it three times.
 
+**Fresher eligibility:** campus postings often say "2025 / 2026 batch only", "minimum 7 CGPA" or "B.Tech / MCA only". JobPipe reads that and shows it on the alert (🎓 *2025, 2026 batch · 7+ CGPA · B.Tech, MCA*). Freshers can share their graduation year at signup, and their degree and CGPA range with `/eligibility`. Jobs the posting clearly rules them out of are skipped. Anything unclear still gets through. See [the mini PRD](docs/prd/eligibility-filter.md).
+
 **Fresh vs ghost jobs:** JobPipe remembers when it first and last saw every listing (for 6 months, longer than the jobs themselves). So each alert can say:
 - 🆕 *Posted 5 hrs ago on the company site. You're early*
 - ♻️ *Reposted 3x since Aug 12, may never close* (it disappeared and came back, or its date got bumped)
@@ -130,7 +132,7 @@ python -m pytest -q                # run the tests
 Without `DATABASE_URL` it uses a local SQLite file, so you can play with zero setup.
 
 ## Bot commands
-`/start` set up · `/jobs` best new matches right now · `/me` see settings · `/settings` change them · `/exclude intern, sales` hide titles · `/pause` · `/resume` · `/privacy` what's stored · `/stop` deletes all your data
+`/start` set up · `/jobs` best new matches right now · `/me` see settings · `/settings` change them · `/eligibility` batch, degree, CGPA · `/exclude intern, sales` hide titles · `/pause` · `/resume` · `/privacy` what's stored · `/stop` deletes all your data
 
 ---
 
@@ -150,6 +152,7 @@ jobpipe/
   sources/adzuna.py      Adzuna India API
   sources/jobspy_source  Indeed, LinkedIn, Naukri via JobSpy
   freshness.py           fresh / reposted / stale detection from job history
+  eligibility.py         batch / CGPA / degree rules read from postings
   normalize.py           HTML cleanup, city detection, experience extraction, dedupe ids
   roles.py               preset roles and title patterns
   match.py               matching + ranking
@@ -171,7 +174,7 @@ config/candidates.txt    slugs to try with "Discover company boards"
 
 ## Privacy
 
-The bot stores a user's Telegram chat id, first name, the preferences they pick, and which jobs it sent them. Telegram never gives bots phone numbers, usernames or contacts. `/stop` deletes everything about a user immediately. Nothing is sold or shared. Secrets (bot token, database URL) live only in GitHub Secrets and never in this repo.
+The bot stores a user's Telegram chat id, first name, the preferences they pick (including graduation year, degree and CGPA range, only if they share them), and which jobs it sent them. Telegram never gives bots phone numbers, usernames or contacts. `/stop` deletes everything about a user immediately. Nothing is sold or shared. Secrets (bot token, database URL) live only in GitHub Secrets and never in this repo.
 
 ### Security
 - Secrets live only in GitHub Secrets and Vercel environment variables. `.env` files are git ignored, and GitHub secret scanning with push protection blocks a commit that contains a token.

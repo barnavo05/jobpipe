@@ -39,6 +39,10 @@ class User:
     exp_max: int | None = None
     locations: list[str] = field(default_factory=list)  # canonical city keys, "india", "remote"
     exclude: list[str] = field(default_factory=list)
+    # Fresher eligibility (optional, see eligibility.py). None = not told us, never filtered.
+    batch: int | None = None      # graduation year
+    degree: str | None = None     # key in eligibility.DEGREES
+    cgpa: float | None = None     # out of 10, top of the range they picked
     state: str = "new"  # signup step
     active: bool = False
 

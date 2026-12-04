@@ -32,6 +32,8 @@ def digest_line(report: dict) -> str:
             f"of {n.get('users', 0)} users")
     if c.get("new_jobs") is not None:
         line += f" · {c['new_jobs']} new jobs found"
+    if n.get("ineligible"):
+        line += f" · {n['ineligible']} skipped as not eligible"
     if n.get("blocked"):
         line += f" · {n['blocked']} blocked the bot"
     if n.get("errors") or "error" in c:

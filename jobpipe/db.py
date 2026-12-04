@@ -6,7 +6,7 @@ import re
 from datetime import datetime, timedelta, timezone
 from functools import lru_cache
 
-from sqlalchemy import create_engine, text
+from sqlalchemy import create_engine, inspect, text
 from sqlalchemy.engine import Engine
 
 from . import config
@@ -23,6 +23,9 @@ SCHEMA = [
         exp_max INTEGER,
         locations TEXT DEFAULT '[]',
         exclude TEXT DEFAULT '[]',
+        batch INTEGER,
+        degree TEXT,
+        cgpa REAL,
         state TEXT DEFAULT 'new',
         active INTEGER DEFAULT 0,
         created_at TEXT,
@@ -88,6 +91,7 @@ FB_NOT_ROLE = -2
 FB_WRONG_EXP = -3
 FB_WRONG_CITY = -4
 FB_HIDE_COMPANY = -5
+FB_NOT_ELIGIBLE = -6
 
 
 _SUPABASE_DIRECT = re.compile(
@@ -120,6 +124,8 @@ def engine(url: str | None = None) -> Engine:
     return create_engine(_normalize_url(url or config.DATABASE_URL), pool_pre_ping=True, future=True)
 
 
+_ADDED_USER_COLUMNS = [("batch", "INTEGER"), ("degree", "TEXT"), ("cgpa", "REAL")]
+
 TABLES = ["users", "jobs", "sent", "kv", "runs", "digests", "job_history"]
 
 
@@ -142,6 +148,11 @@ def init_db(url: str | None = None) -> None:
     with eng.begin() as conn:
         for stmt in SCHEMA:
             conn.execute(text(stmt))
+        # Columns added after launch: CREATE TABLE IF NOT EXISTS won't add them to an existing table.
+        have = {c["name"] for c in inspect(conn).get_columns("users")}
+        for col, kind in _ADDED_USER_COLUMNS:
+            if col not in have:
+                conn.execute(text(f"ALTER TABLE users ADD COLUMN {col} {kind}"))
         if eng.dialect.name == "postgresql":
             for stmt in _lockdown_statements():
                 conn.execute(text(stmt))
@@ -159,7 +170,7 @@ def init_db(url: str | None = None) -> None:
 # ---------------------------------------------------------------- users
 
 USER_FIELDS = ["name", "role_key", "role_label", "keywords", "exp_min", "exp_max",
-               "locations", "exclude", "state", "active"]
+               "locations", "exclude", "batch", "degree", "cgpa", "state", "active"]
 _JSON_FIELDS = {"keywords", "locations", "exclude"}
 
 
@@ -172,6 +183,8 @@ def _row_to_user(row) -> User:
         exp_min=m["exp_min"], exp_max=m["exp_max"],
         locations=json.loads(m["locations"] or "[]"),
         exclude=json.loads(m["exclude"] or "[]"),
+        batch=m.get("batch"), degree=m.get("degree"),
+        cgpa=float(m["cgpa"]) if m.get("cgpa") is not None else None,
         state=m["state"] or "new", active=bool(m["active"]),
     )
 

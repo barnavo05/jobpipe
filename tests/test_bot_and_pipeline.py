@@ -14,10 +14,12 @@ def cb(data, chat=CHAT, mid=1):
                                "message": {"chat": {"id": chat}, "message_id": mid}}}
 
 
-def signup(tg, chat=CHAT, role="role:data_analyst", exp="exp:exp_0", locs=("bengaluru",)):
+def signup(tg, chat=CHAT, role="role:data_analyst", exp="exp:exp_0", locs=("bengaluru",), batch="skip"):
     bot.handle_update(tg, msg("/start", chat))
     bot.handle_update(tg, cb(role, chat))
     bot.handle_update(tg, cb(exp, chat))
+    if exp in ("exp:exp_0", "exp:exp_1"):
+        bot.handle_update(tg, cb(f"bat:s:{batch}", chat))
     for l in locs:
         bot.handle_update(tg, cb(f"loc:{l}", chat))
     bot.handle_update(tg, cb("loc:done", chat))
@@ -29,6 +31,8 @@ def test_full_signup_flow(tg):
     bot.handle_update(tg, cb("role:data_analyst"))
     assert "experience" in tg.last["text"].lower()
     bot.handle_update(tg, cb("exp:exp_0"))
+    assert "When did you graduate" in tg.last["text"]  # freshers get one extra tap
+    bot.handle_update(tg, cb("bat:s:2026"))
     assert "Where do you want to work" in tg.last["text"]
 
     bot.handle_update(tg, cb("loc:done"))  # nothing picked yet
@@ -40,8 +44,8 @@ def test_full_signup_flow(tg):
 
     u = db.get_user(str(CHAT))
     assert u.active and u.state == "ready"
-    assert (u.role_key, u.exp_min, u.exp_max, u.locations) == ("data_analyst", 0, 0, ["bengaluru"])
-    assert "all set" in tg.sent[-2]["text"]
+    assert (u.role_key, u.exp_min, u.exp_max, u.locations, u.batch) == ("data_analyst", 0, 0, ["bengaluru"], 2026)
+    assert "all set" in tg.sent[-2]["text"] and "/eligibility" in tg.sent[-2]["text"]
 
 
 def test_custom_role_and_commands(tg):

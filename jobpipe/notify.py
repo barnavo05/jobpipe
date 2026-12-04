@@ -5,7 +5,7 @@ import html
 import logging
 import time
 
-from . import config, db, freshness
+from . import config, db, eligibility, freshness
 from .match import matches_for
 from .models import Job, User
 from .telegram_api import BotBlocked, Telegram, TelegramError
@@ -32,9 +32,9 @@ def format_job(n: int, job: Job) -> str:
     if exp_label(job):
         bits.append(f"🧭 {exp_label(job)}")
     src = SOURCE_LABELS.get(job.source, job.source)
-    flag = freshness.tag(job)
+    flags = [f for f in (eligibility.tag(job), freshness.tag(job)) if f]
     return (f"<b>{n}. {html.escape(job.title[:100])}</b>\n" + "  ·  ".join(bits) +
-            (f"\n{html.escape(flag, quote=False)}" if flag else "") +
+            "".join(f"\n{html.escape(f, quote=False)}" for f in flags) +
             f"\n<a href=\"{html.escape(job.url, quote=True)}\">Apply here</a> <i>via {html.escape(src)}</i>")
 
 
@@ -68,12 +68,13 @@ def send_digest(tg: Telegram, user: User, text: str, keyboard: list, jobs: list[
 def run(tg: Telegram | None = None, dry_run: bool = False, when: str = "today") -> dict:
     users = db.active_users()
     jobs = db.recent_jobs()
-    report = {"users": len(users), "pool": len(jobs), "notified": 0, "jobs_sent": 0, "blocked": 0, "errors": 0}
+    report = {"users": len(users), "pool": len(jobs), "notified": 0, "jobs_sent": 0, "blocked": 0, "errors": 0,
+              "ineligible": 0}
     if not dry_run:
         tg = tg or Telegram()
     for user in users:
         picked = matches_for(user, jobs, db.sent_uids(user.chat_id), config.MAX_JOBS_PER_USER,
-                             db.disliked_companies(user.chat_id))
+                             db.disliked_companies(user.chat_id), counts=report)
         if not picked:
             continue
         text, keyboard = build_digest(user, picked, when)

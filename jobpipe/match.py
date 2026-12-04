@@ -4,7 +4,7 @@ from __future__ import annotations
 import re
 from datetime import datetime, timezone
 
-from . import freshness
+from . import eligibility, freshness
 from .models import Job, User
 from .normalize import detect_cities, is_india, remote_open_to_india
 from .roles import title_matches
@@ -41,6 +41,11 @@ def excluded(job: Job, user: User, muted_companies: set[str] = frozenset()) -> b
 
 
 def is_match(job: Job, user: User, muted_companies: set[str] = frozenset()) -> bool:
+    return fits(job, user, muted_companies) and eligibility.eligible(job, user)
+
+
+def fits(job: Job, user: User, muted_companies: set[str] = frozenset()) -> bool:
+    """Role, experience, city and excludes: everything except eligibility."""
     return (
         title_matches(job.title, user.role_key, user.keywords)
         and experience_ok(job, user)
@@ -72,6 +77,8 @@ def score(job: Job, user: User) -> float:
     if job.source in ("greenhouse", "lever", "ashby"):
         s += 1  # direct company posting, usually fresher and less spammy
     s += max(0.0, 3 - _age_days(job))  # newer is better
+    if eligibility.names_batch(job, user):
+        s += 1.5  # the posting asks for exactly their batch
     if freshness.is_fresh(job):
         s += 1  # just posted: applying early gets more callbacks
     elif freshness.is_ghosty(job):
@@ -80,8 +87,16 @@ def score(job: Job, user: User) -> float:
 
 
 def matches_for(user: User, jobs: list[Job], already_sent: set[str], limit: int,
-                muted_companies: set[str] = frozenset()) -> list[Job]:
-    picked = [j for j in jobs if j.uid not in already_sent and is_match(j, user, muted_companies)]
+                muted_companies: set[str] = frozenset(), counts: dict | None = None) -> list[Job]:
+    """counts, if given, gets "ineligible": jobs that fit but the posting rules the user out."""
+    picked = []
+    for j in jobs:
+        if j.uid in already_sent or not fits(j, user, muted_companies):
+            continue
+        if eligibility.eligible(j, user):
+            picked.append(j)
+        elif counts is not None:
+            counts["ineligible"] = counts.get("ineligible", 0) + 1
     picked.sort(key=lambda j: score(j, user), reverse=True)
     return diversify(picked, limit)
 
