@@ -169,6 +169,7 @@ config/candidates.txt    slugs to try with "Discover company boards"
 ## Owner tools
 
 - `/stats` (only works from the `ADMIN_CHAT_ID` chat): users, listings scanned this week, jobs sent, 👍 and 👎 counts
+- `/broadcast your message` (owner only): shows a preview, then sends it to every active user after you tap Send. Paused users are skipped, and a double tap never sends twice
 - With `ADMIN_CHAT_ID` set on Vercel, you also get a one-line report after each morning and evening digest
 - Every collection run is logged to the `runs` table, so the numbers are real, not estimates
 
